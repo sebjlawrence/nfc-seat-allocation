@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Seat Allocation Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Bebas+Neue&family=DM+Sans:wght@300;400;500;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+<style>
+  :root {
+    --bg:         #0f0f0f;
+    --surface:    #171717;
+    --surface2:   #1f1f1f;
+    --border:     #2a2a2a;
+    --accent:     #e8ff47;
+    --accent-dim: rgba(232,255,71,0.12);
+    --red:        #ff4d4d;
+    --red-dim:    rgba(255,77,77,0.12);
+    --green:      #47ffb2;
+    --green-dim:  rgba(71,255,178,0.12);
+    --muted:      #555;
+    --text:       #e8e8e8;
+    --text-dim:   #888;
+    --mono:       'DM Mono', monospace;
+    --display:    'Bebas Neue', sans-serif;
+    --sans:       'DM Sans', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    overflow-x: hidden;
+  }
+
+  /* ── Grid background ── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image:
+      linear-gradient(rgba(255,255,255,.02) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,.02) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .shell {
+    position: relative;
+    z-index: 1;
+    min-height: 100vh;
+    display: grid;
+    grid-template-rows: auto auto 1fr auto;
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 0 24px 40px;
+  }
+
+  /* ── Header ── */
+  header {
+    padding: 32px 0 24px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+
+  .header-left h1 {
+    font-family: var(--display);
+    font-size: clamp(2.5rem, 6vw, 4.5rem);
+    letter-spacing: .04em;
+    line-height: 1;
+    color: #fff;
+  }
+
+  .header-left p {
+    font-family: var(--mono);
+    font-size: .72rem;
+    color: var(--text-dim);
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    margin-top: 6px;
+  }
+
+  .broker-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: .72rem;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: .1em;
+  }
+
+  .broker-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: background .3s, box-shadow .3s;
+    flex-shrink: 0;
+  }
+  .broker-dot.connected {
+    background: var(--green);
+    box-shadow: 0 0 10px var(--green);
+    animation: pulse 2s ease-in-out infinite;
+  }
+  .broker-dot.error { background: var(--red); box-shadow: 0 0 10px var(--red); }
+  @keyframes pulse {
+    0%,100% { opacity: 1; }
+    50%      { opacity: .5; }
+  }
+
+  /* ── Stats bar ── */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    padding: 20px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .stat {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 16px;
+  }
+
+  .stat-val {
+    font-family: var(--display);
+    font-size: 2.8rem;
+    line-height: 1;
+    color: #fff;
+  }
+  .stat-val.yellow { color: var(--accent); }
+  .stat-val.green  { color: var(--green); }
+  .stat-val.red    { color: var(--red); }
+
+  .stat-label {
+    font-family: var(--mono);
+    font-size: .65rem;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: .12em;
+    margin-top: 4px;
+  }
+
+  /* ── Main content ── */
+  .content {
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    gap: 20px;
+    padding-top: 20px;
+    align-items: start;
+  }
+
+  /* ── Seat grid ── */
+  .seat-section h2 {
+    font-family: var(--mono);
+    font-size: .7rem;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: .14em;
+    margin-bottom: 14px;
+  }
+
+  .seat-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 12px;
+  }
+
+  .seat-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 16px 12px;
+    cursor: default;
+    transition: border-color .2s, background .2s, transform .15s;
+    position: relative;
+    overflow: hidden;
+    aspect-ratio: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .seat-card::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    transition: opacity .3s;
+  }
+
+  .seat-card.occupied {
+    border-color: var(--red);
+    background: var(--red-dim);
+  }
+  .seat-card.occupied::before {
+    background: linear-gradient(135deg, var(--red-dim), transparent);
+    opacity: 1;
+  }
+
+  .seat-card.free {
+    border-color: var(--border);
+  }
+  .seat-card.free:hover {
+    border-color: var(--accent);
+    transform: translateY(-2px);
+  }
+
+  .seat-card.live {
+    border-color: var(--green);
+    background: var(--green-dim);
+    animation: seat-live .4s ease-out;
+  }
+  .seat-card.live::before {
+    background: linear-gradient(135deg, var(--green-dim), transparent);
+    opacity: 1;
+  }
+
+  @keyframes seat-live {
+    0%   { transform: scale(1.06); }
+    100% { transform: scale(1); }
+  }
+
+  .seat-number {
+    font-family: var(--display);
+    font-size: 2rem;
+    line-height: 1;
+    color: #fff;
+    position: relative;
+    z-index: 1;
+  }
+
+  .seat-status-label {
+    font-family: var(--mono);
+    font-size: .6rem;
+    text-transform: uppercase;
+    letter-spacing: .1em;
+    position: relative;
+    z-index: 1;
+  }
+  .seat-card.occupied .seat-status-label { color: var(--red); }
+  .seat-card.free     .seat-status-label { color: var(--muted); }
+  .seat-card.live     .seat-status-label { color: var(--green); }
+
+  .seat-uid {
+    font-family: var(--mono);
+    font-size: .55rem;
+    color: var(--text-dim);
+    text-align: center;
+    word-break: break-all;
+    position: relative;
+    z-index: 1;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0 4px;
+  }
+
+  .seat-time {
+    font-family: var(--mono);
+    font-size: .55rem;
+    color: var(--text-dim);
+    position: relative;
+    z-index: 1;
+  }
+
+  /* ── Live status indicator on occupied seats ── */
+  .seat-indicator {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--red);
+    box-shadow: 0 0 6px var(--red);
+  }
+  .seat-card.live .seat-indicator {
+    background: var(--green);
+    box-shadow: 0 0 6px var(--green);
+    animation: pulse 1s ease-in-out infinite;
+  }
+
+  /* ── Right panel ── */
+  .panel-section h2 {
+    font-family: var(--mono);
+    font-size: .7rem;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: .14em;
+    margin-bottom: 14px;
+  }
+
+  .event-log {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    height: 420px;
+    overflow-y: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .event-log::-webkit-scrollbar { width: 3px; }
+  .event-log::-webkit-scrollbar-track { background: transparent; }
+  .event-log::-webkit-scrollbar-thumb { background: var(--border); }
+
+  .log-entry {
+    background: var(--surface2);
+    border-radius: 3px;
+    padding: 8px 10px;
+    font-family: var(--mono);
+    font-size: .68rem;
+    animation: log-in .2s ease-out both;
+    border-left: 2px solid transparent;
+  }
+  .log-entry.checkin  { border-left-color: var(--green); }
+  .log-entry.checkout { border-left-color: var(--red); }
+  .log-entry.system   { border-left-color: var(--accent); }
+
+  @keyframes log-in {
+    from { opacity: 0; transform: translateX(8px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+
+  .log-time { color: var(--text-dim); }
+  .log-seat { color: #fff; font-weight: 500; }
+  .log-event-checkin  { color: var(--green); text-transform: uppercase; }
+  .log-event-checkout { color: var(--red);   text-transform: uppercase; }
+  .log-event-system   { color: var(--accent); text-transform: uppercase; }
+  .log-uid  { color: var(--text-dim); }
+
+  .log-empty {
+    font-family: var(--mono);
+    font-size: .7rem;
+    color: var(--muted);
+    text-align: center;
+    margin: auto;
+  }
+
+  /* ── Connect panel ── */
+  .connect-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 16px;
+    margin-top: 12px;
+  }
+
+  .connect-panel h3 {
+    font-family: var(--mono);
+    font-size: .65rem;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: .12em;
+    margin-bottom: 10px;
+  }
+
+  .btn-connect {
+    width: 100%;
+    padding: 10px;
+    background: transparent;
+    border: 1px solid var(--accent);
+    border-radius: 4px;
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: .72rem;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: background .2s;
+  }
+  .btn-connect:hover { background: var(--accent-dim); }
+  .btn-connect:disabled { border-color: var(--muted); color: var(--muted); cursor: not-allowed; }
+
+  .btn-disconnect {
+    width: 100%;
+    padding: 8px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-dim);
+    font-family: var(--mono);
+    font-size: .65rem;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    margin-top: 6px;
+    transition: color .2s, border-color .2s;
+    display: none;
+  }
+  .btn-disconnect:hover { color: var(--red); border-color: var(--red); }
+
+  /* ── Footer ── */
+  footer {
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: var(--mono);
+    font-size: .65rem;
+    color: var(--muted);
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .btn-clear-log {
+    background: none;
+    border: none;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: .65rem;
+    cursor: pointer;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    transition: color .2s;
+  }
+  .btn-clear-log:hover { color: var(--red); }
+
+  @media (max-width: 700px) {
+    .content { grid-template-columns: 1fr; }
+    .stats   { grid-template-columns: repeat(2, 1fr); }
+    .seat-grid { grid-template-columns: repeat(4, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- Header -->
+  <header>
+    <div class="header-left">
+      <h1>Seat Monitor</h1>
+      <p>NFC Presence System · HiveMQ MQTT</p>
+    </div>
+    <div class="broker-status">
+      <div class="broker-dot" id="brokerDot"></div>
+      <span id="brokerLabel">Disconnected</span>
+    </div>
+  </header>
+
+  <!-- Stats -->
+  <div class="stats">
+    <div class="stat">
+      <div class="stat-val yellow" id="statTotal">10</div>
+      <div class="stat-label">Total Seats</div>
+    </div>
+    <div class="stat">
+      <div class="stat-val green" id="statFree">10</div>
+      <div class="stat-label">Available</div>
+    </div>
+    <div class="stat">
+      <div class="stat-val red" id="statOccupied">0</div>
+      <div class="stat-label">Occupied</div>
+    </div>
+    <div class="stat">
+      <div class="stat-val" id="statEvents">0</div>
+      <div class="stat-label">Events Today</div>
+    </div>
+  </div>
+
+  <!-- Main content -->
+  <div class="content">
+
+    <!-- Seat grid -->
+    <div class="seat-section">
+      <h2>// Seat Map</h2>
+      <div class="seat-grid" id="seatGrid"></div>
+    </div>
+
+    <!-- Right panel -->
+    <div class="panel-section">
+      <h2>// Live Event Log</h2>
+      <div class="event-log" id="eventLog">
+        <div class="log-empty" id="logEmpty">Waiting for events...</div>
+      </div>
+
+      <!-- Connect panel -->
+      <div class="connect-panel">
+        <h3>MQTT Broker</h3>
+        <button class="btn-connect" id="btnConnect" onclick="connectMQTT()">
+          Connect to HiveMQ
+        </button>
+        <button class="btn-disconnect" id="btnDisconnect" onclick="disconnectMQTT()">
+          Disconnect
+        </button>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Footer -->
+  <footer>
+    <span id="footerTime">—</span>
+    <button class="btn-clear-log" onclick="clearLog()">Clear log</button>
+  </footer>
+
+</div>
+
+<script>
+/* ── Config ──────────────────────────────────────────── */
+const MQTT_HOST  = "YOUR_BROKER_HOST.s1.eu.hivemq.cloud";  // <-- fill in your HiveMQ host
+const MQTT_PORT  = 8884;  // WebSocket TLS port for browser MQTT
+const MQTT_USER  = "YOUR_MQTT_USERNAME";  // <-- fill in your HiveMQ username
+const MQTT_PASS  = "YOUR_MQTT_PASSWORD";  // <-- fill in your HiveMQ password
+const MQTT_TOPIC = "nfc/scans";
+
+const TOTAL_SEATS = 10;
+const LIVE_SEATS  = [1, 2]; // seats with physical ESP32 units
+
+/* ── State ───────────────────────────────────────────── */
+const seats = {};
+for (let i = 1; i <= TOTAL_SEATS; i++) {
+    seats[String(i)] = { occupied: false, uid: null, since: null };
+}
+
+let mqttClient  = null;
+let eventCount  = 0;
+
+/* ── Build seat grid ─────────────────────────────────── */
+function buildGrid() {
+    const grid = document.getElementById('seatGrid');
+    grid.innerHTML = '';
+    for (let i = 1; i <= TOTAL_SEATS; i++) {
+        const el = document.createElement('div');
+        el.className = 'seat-card free';
+        el.id = `seat-${i}`;
+        el.innerHTML = `
+            <div class="seat-indicator" style="display:none"></div>
+            <div class="seat-number">${i}</div>
+            <div class="seat-status-label">Available</div>
+            <div class="seat-uid"></div>
+            <div class="seat-time"></div>
+        `;
+        grid.appendChild(el);
+    }
+}
+
+/* ── Update a seat card ──────────────────────────────── */
+function updateSeat(seatId, occupied, uid, since) {
+    const el = document.getElementById(`seat-${seatId}`);
+    if (!el) return;
+
+    const indicator = el.querySelector('.seat-indicator');
+    const label     = el.querySelector('.seat-status-label');
+    const uidEl     = el.querySelector('.seat-uid');
+    const timeEl    = el.querySelector('.seat-time');
+
+    if (occupied) {
+        el.className = 'seat-card occupied';
+        indicator.style.display = 'block';
+        label.textContent   = 'Occupied';
+        uidEl.textContent   = uid || '';
+        timeEl.textContent  = since || '';
+
+        // Brief green flash on checkin
+        el.classList.add('live');
+        setTimeout(() => el.classList.remove('live'), 1500);
+    } else {
+        el.className = 'seat-card free';
+        if (LIVE_SEATS.includes(parseInt(seatId))) {
+            el.classList.add('live');
+            setTimeout(() => el.classList.remove('live'), 800);
+        }
+        indicator.style.display = 'none';
+        label.textContent  = 'Available';
+        uidEl.textContent  = '';
+        timeEl.textContent = '';
+    }
+
+    updateStats();
+}
+
+/* ── Stats ───────────────────────────────────────────── */
+function updateStats() {
+    const occupied = Object.values(seats).filter(s => s.occupied).length;
+    document.getElementById('statFree').textContent     = TOTAL_SEATS - occupied;
+    document.getElementById('statOccupied').textContent = occupied;
+    document.getElementById('statEvents').textContent   = eventCount;
+}
+
+/* ── Event log ───────────────────────────────────────── */
+function addLogEntry(type, seat, uid, time) {
+    const log   = document.getElementById('eventLog');
+    const empty = document.getElementById('logEmpty');
+    if (empty) empty.remove();
+
+    const el = document.createElement('div');
+    el.className = `log-entry ${type}`;
+
+    if (type === 'system') {
+        el.innerHTML = `<span class="log-time">[${time}]</span> <span class="log-event-system">${seat}</span>`;
+    } else {
+        el.innerHTML = `
+            <span class="log-time">[${time}]</span>
+            <span class="log-seat"> Seat ${seat}</span>
+            <span class="log-event-${type}"> ${type}</span>
+            <span class="log-uid"> · ${uid}</span>`;
+    }
+
+    log.insertBefore(el, log.firstChild);
+}
+
+function clearLog() {
+    const log = document.getElementById('eventLog');
+    log.innerHTML = '<div class="log-empty" id="logEmpty">Log cleared.</div>';
+}
+
+/* ── Handle MQTT message ─────────────────────────────── */
+function handleMessage(payload) {
+    try {
+        const p     = JSON.parse(payload);
+        const seat  = String(p.seat);
+        const uid   = p.uid || '?';
+        const event = p.event || '?';
+        const time  = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+        eventCount++;
+
+        if (event === 'checkin') {
+            seats[seat] = { occupied: true, uid, since: time };
+            updateSeat(seat, true, uid, time);
+            addLogEntry('checkin', seat, uid, time);
+        } else if (event === 'checkout') {
+            seats[seat] = { occupied: false, uid: null, since: null };
+            updateSeat(seat, false, null, null);
+            addLogEntry('checkout', seat, uid, time);
+        }
+
+        updateStats();
+    } catch(e) {
+        console.error('Parse error:', e);
+    }
+}
+
+/* ── MQTT connection ─────────────────────────────────── */
+function connectMQTT() {
+    const clientId = 'WebDash_' + Math.random().toString(16).slice(2, 8);
+    mqttClient = new Paho.MQTT.Client(MQTT_HOST, MQTT_PORT, clientId);
+
+    mqttClient.onConnectionLost = (res) => {
+        setBrokerStatus('error', 'Disconnected');
+        addLogEntry('system', 'Broker disconnected', '', now());
+        document.getElementById('btnConnect').style.display    = 'block';
+        document.getElementById('btnConnect').disabled         = false;
+        document.getElementById('btnDisconnect').style.display = 'none';
+    };
+
+    mqttClient.onMessageArrived = (msg) => {
+        handleMessage(msg.payloadString);
+    };
+
+    setBrokerStatus('connecting', 'Connecting...');
+    document.getElementById('btnConnect').disabled = true;
+
+    mqttClient.connect({
+        useSSL:   true,
+        userName: MQTT_USER,
+        password: MQTT_PASS,
+        onSuccess: () => {
+            setBrokerStatus('connected', MQTT_HOST.split('.')[0] + '...');
+            mqttClient.subscribe(MQTT_TOPIC);
+            addLogEntry('system', 'Connected to HiveMQ · Subscribed to ' + MQTT_TOPIC, '', now());
+            document.getElementById('btnConnect').style.display    = 'none';
+            document.getElementById('btnDisconnect').style.display = 'block';
+        },
+        onFailure: (err) => {
+            setBrokerStatus('error', 'Connection failed');
+            addLogEntry('system', 'Connection failed: ' + err.errorMessage, '', now());
+            document.getElementById('btnConnect').disabled = false;
+        }
+    });
+}
+
+function disconnectMQTT() {
+    if (mqttClient) mqttClient.disconnect();
+    setBrokerStatus('', 'Disconnected');
+    document.getElementById('btnConnect').style.display    = 'block';
+    document.getElementById('btnConnect').disabled         = false;
+    document.getElementById('btnDisconnect').style.display = 'none';
+}
+
+function setBrokerStatus(state, label) {
+    const dot = document.getElementById('brokerDot');
+    dot.className = 'broker-dot' + (state ? ' ' + state : '');
+    document.getElementById('brokerLabel').textContent = label;
+}
+
+function now() {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+/* ── Footer clock ────────────────────────────────────── */
+function updateClock() {
+    document.getElementById('footerTime').textContent =
+        new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' });
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+/* ── Init ────────────────────────────────────────────── */
+buildGrid();
+updateStats();
+</script>
+</body>
+</html>
