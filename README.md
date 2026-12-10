@@ -5,6 +5,13 @@ scalable multi-seat setup with a live web dashboard. NFC cards are scanned at ea
 seat, and check-in / check-out events flow over the network to a central allocator
 and dashboard that update a venue seat map in real time.
 
+**Result:** two networked seat nodes on a framework built to add more, with under 1 second from a card tap to the dashboard updating.
+
+<p align="center">
+  <img src="images/seat_unit.jpg" alt="Seat unit: a PN532 NFC reader in the lid of a card housing, wired to an ESP32" width="300">
+  <img src="images/flipper_prototype.jpg" alt="Flipper Zero proof of concept running the NFC scanner app next to the Python Bluetooth listener" width="400">
+</p>
+
 This was a team project in which I led the technical development. The repository
 contains the core of the system across its phases; a couple of later experiments
 (an iPhone-tag OLED greeting unit, and integration into a separate study-space app)
